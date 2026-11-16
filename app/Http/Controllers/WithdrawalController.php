@@ -214,6 +214,8 @@ class WithdrawalController extends Controller
 
                 DB::table('users')->where('id', $user->id)->decrement('balance', $amount);
 
+                Cache::forget("dashboard:user:{$userId}:data");
+
                 return Transaction::create([
                     'user_id' => $user->id,
                     'type' => 'withdrawal',

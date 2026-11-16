@@ -11,6 +11,7 @@ use App\Models\Transaction;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Auth;
 use App\Services\EmailService;
 
@@ -34,12 +35,15 @@ class DashboardController extends Controller
 
         $assets = Asset::latest()->get();
 
-        // Load active buyout proposals for admin management
-        $buyoutProposals = BuyoutProposal::with('asset')
-            ->latest()
-            ->get();
+        $buyoutProposals = auth()->user()->isManager()
+            ? BuyoutProposal::with('asset')->latest()->get()
+            : collect();
 
-        return view('admin.admin', compact('stats', 'assets', 'recentFees', 'buyoutProposals'));
+        $users = auth()->user()->isManager()
+            ? User::orderByDesc('is_admin')->orderBy('name')->get()
+            : collect();
+
+        return view('admin.admin', compact('stats', 'assets', 'recentFees', 'buyoutProposals', 'users'));
     }
 
     /**
@@ -131,6 +135,9 @@ class DashboardController extends Controller
             $proposal->update(['status' => 'completed']);
         });
 
+        Cache::forget("asset:{$asset->id}:distributions");
+        Cache::forget('market:new_projects:ids');
+
         return back()->with('success', "Buyout executed. Net proceeds of €" . number_format($netPayoutPool, 2) . " distributed to shareholders (1% fee logged).");
     }
 
@@ -215,6 +222,12 @@ class DashboardController extends Controller
             }
         });
 
+        foreach ($holdings as $holding) {
+            Cache::forget(
+                "income:statistics:{$holding->user_id}:" . now()->year
+            );
+        }
+
         return back()->with('success', "Successfully distributed profits across shareholders of {$asset->title} with individual management tax records created and notification emails sent.");
     }
 
@@ -244,6 +257,7 @@ class DashboardController extends Controller
     $validated['status'] = 'active';
 
     Asset::create($validated);
+    Cache::forget('market:new_projects:ids');
 
     return back()->with('success', 'New asset created with image gallery successfully.');
 }
@@ -302,6 +316,9 @@ class DashboardController extends Controller
             ]);
         });
 
+        Cache::forget("asset:{$asset->id}:distributions");
+        Cache::forget('market:new_projects:ids');
+
         return back()->with('success', "Terminated asset '{$asset->title}'. All shareholders have been refunded their principal plus the 4.9% primary fee, and fee records have been purged.");
     }
 
@@ -355,6 +372,32 @@ public function updateAsset(Request $request, Asset $asset)
 
     $asset->update($validated);
 
+    Cache::forget('market:new_projects:ids');
+
     return back()->with('success', 'Asset details updated successfully.');
+}
+
+public function updateUserRole(Request $request, User $user)
+{
+    $validated = $request->validate([
+        'is_admin' => 'required|boolean',
+        'role'     => 'nullable|string|in:manager,accountant',
+    ]);
+
+    // Rule: A user can only have a role if is_admin is true
+    if ($validated['is_admin'] == false) {
+        $validated['role'] = null; // Clear role if not an admin
+    }
+
+    if ($validated['is_admin'] == true && empty($validated['role'])) {
+        return back()->with('error', 'An admin user must be assigned a valid role (manager or accountant).');
+    }
+
+    $user->update([
+        'is_admin' => $validated['is_admin'],
+        'role'     => $validated['role'],
+    ]);
+
+    return back()->with('success', "User permissions and role updated successfully for {$user->name}.");
 }
 }

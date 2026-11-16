@@ -108,8 +108,8 @@ class PortfolioController extends Controller
         // Check how many assets have active secondary market listings
         $activeListingsCount = SellOrder::whereIn('asset_id', $userAssetIds)
             ->where('status', 'active')
-            ->distinct('asset_id')
-            ->count();
+            ->distinct()
+            ->count('asset_id');
 
         // Calculate average admin market liquidity score across user holdings
         $adminLiquidityScore = 0;

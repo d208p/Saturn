@@ -22,6 +22,7 @@ use App\Http\Controllers\StripeWebhookController;
 use App\Http\Controllers\BuyoutController;
 use App\Http\Controllers\Auth\ForgotPasswordController;
 use App\Http\Controllers\Auth\EmailVerificationController;
+use App\Http\Controllers\ChatbotController;
 
 Route::get('/', function () {
     return view('welcome');
@@ -88,6 +89,11 @@ Route::middleware('auth')->group(function () {
         Route::get('/trade/{asset}', [TradeController::class, 'show'])->name('trade.show');
         Route::post('/trade/{asset}', [TradeController::class, 'store'])->name('trade.store');
 
+        Route::get('/assistant', [ChatbotController::class, 'index'])->name('chatbot.index');
+        Route::post('/assistant/ask', [ChatbotController::class, 'ask'])
+            ->middleware('throttle:15,1')
+            ->name('chatbot.ask');
+
         // Secondary Market & Peer Listings
         Route::get('/secondary/asset/{asset}', [SecondaryMarketController::class, 'showAssetListings'])->name('secondary.asset.show');
         Route::post('/secondary/asset/{asset}/buy', [SecondaryMarketController::class, 'buyFromMarket'])->name('secondary.asset.buy');
@@ -118,15 +124,22 @@ Route::middleware('auth')->group(function () {
     });
 });
 
-Route::middleware(['auth', 'admin'])->prefix('admin')->name('admin.')->group(function () {
-    Route::get('/', [AdminDashboardController::class, 'index'])->name('dashboard');
-
-    Route::get('/assets/{asset}/edit', [AdminDashboardController::class, 'editAsset'])->name('assets.edit');
-    Route::put('/assets/{asset}', [AdminDashboardController::class, 'updateAsset'])->name('assets.update');
+Route::prefix('admin')->name('admin.')->middleware(['auth', 'admin'])->group(function () {
     
-    Route::post('/assets', [AdminDashboardController::class, 'storeAsset'])->name('assets.store');
-    Route::post('/assets/distribute', [AdminDashboardController::class, 'distributeProfit'])->name('assets.distribute');
-    Route::post('/buyouts/create', [AdminDashboardController::class, 'createBuyoutProposal'])->name('buyout.create');
-    Route::post('/buyouts/{proposal}/approve', [AdminDashboardController::class, 'approveBuyout'])->name('buyout.approve');
-    Route::post('/assets/{asset}/end-term', [AdminDashboardController::class, 'endTerm'])->name('assets.endTerm');
+    // 📊 Accesibil pentru Manageri și Contabili
+    Route::middleware(['admin.role:manager,accountant'])->group(function () {
+        Route::get('/', [AdminDashboardController::class, 'index'])->name('dashboard');
+        Route::post('/assets/distribute', [AdminDashboardController::class, 'distributeProfit'])->name('assets.distribute');
+    });
+
+    // 🔒 Doar pentru Manageri (Creare active, editare, aprobare buyout, închidere termen)
+    Route::middleware(['admin.role:manager'])->group(function () {
+        Route::get('/assets/{asset}/edit', [AdminDashboardController::class, 'editAsset'])->name('assets.edit');
+        Route::put('/assets/{asset}', [AdminDashboardController::class, 'updateAsset'])->name('assets.update');
+        Route::post('/assets', [AdminDashboardController::class, 'storeAsset'])->name('assets.store');
+        Route::post('/buyouts/create', [AdminDashboardController::class, 'createBuyoutProposal'])->name('buyout.create');
+        Route::post('/buyouts/{proposal}/approve', [AdminDashboardController::class, 'approveBuyout'])->name('buyout.approve');
+        Route::post('/assets/{asset}/end-term', [AdminDashboardController::class, 'endTerm'])->name('assets.endTerm');
+        Route::put('/users/{user}/role', [AdminDashboardController::class, 'updateUserRole'])->name('users.role');
+    });
 });

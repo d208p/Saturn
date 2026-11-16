@@ -5,23 +5,27 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Asset;
 use App\Models\Holding;
-use App\Models\SellOrder;
+use App\Models\PlatformFee;
 use App\Models\Transaction;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Cache;
 
 class ApiTradeController extends Controller
 {
-    public function show(Asset $asset)
+    /**
+     * Primary market platform fee: 4.9%.
+     */
+    const PLATFORM_FEE_PERCENT = 0.049;
+
+    public function show(Request $request, Asset $asset)
     {
-        $userId = Auth::id();
-        $holding = Holding::where('user_id', $userId)
+        $user = $request->user();
+ 
+        $userShares = (float) (Holding::where('user_id', $user->id)
             ->where('asset_id', $asset->id)
-            ->first();
-
-        $userShares = $holding ? (int) $holding->shares_owned : 0;
-
+            ->value('shares_owned') ?? 0);
+ 
         return response()->json([
             'asset' => [
                 'id' => $asset->id,
@@ -31,114 +35,117 @@ class ApiTradeController extends Controller
                 'status' => $asset->status,
             ],
             'user_shares' => $userShares,
+            'balance' => (float) $user->balance, // Hardcoded: assumes users.balance, as store() uses
+            'platform_fee_percent' => self::PLATFORM_FEE_PERCENT * 100,
         ]);
     }
+ 
 
     public function store(Request $request, Asset $asset)
     {
-        $request->validate([
-            'side' => 'required|in:buy,sell',
+        $validated = $request->validate([
             'shares' => 'required|integer|min:1',
         ]);
 
-        $side = $request->side;
-        $shares = (int) $request->shares;
-        $userId = Auth::id();
+        $shares = (int) $validated['shares'];
+        $userId = $request->user()->id;
 
-        try {
-            return DB::transaction(function () use ($userId, $asset, $shares, $side) {
-                $user = DB::table('users')->where('id', $userId)->lockForUpdate()->first();
-                $lockedAsset = Asset::where('id', $asset->id)->lockForUpdate()->first();
+        $result = DB::transaction(function () use ($userId, $asset, $shares) {
+            $user = DB::table('users')
+                ->where('id', $userId)
+                ->lockForUpdate()
+                ->first();
 
-                $totalAmount = $shares * $lockedAsset->share_price;
+            $lockedAsset = Asset::where('id', $asset->id)
+                ->lockForUpdate()
+                ->firstOrFail();
 
-                if ($side === 'buy') {
-                    if ($lockedAsset->status !== 'active') {
-                        return response()->json(['message' => 'This offering is not active.'], 422);
-                    }
+            if (!in_array($lockedAsset->status, ['funding', 'active'], true)) {
+                return [
+                    'error' => 'This offering is not open for investment.',
+                    'code' => 'OFFERING_CLOSED',
+                ];
+            }
 
-                    if ($lockedAsset->available_shares < $shares) {
-                        return response()->json(['message' => 'Not enough available shares remaining.'], 422);
-                    }
+            if ($lockedAsset->available_shares < $shares) {
+                return [
+                    'error' => 'Not enough available shares remaining.',
+                    'code' => 'INSUFFICIENT_SHARES',
+                ];
+            }
 
-                    if ($user->balance < $totalAmount) {
-                        return response()->json(['message' => 'Insufficient funds in account balance.'], 422);
-                    }
+            $subtotal = $shares * $lockedAsset->share_price;
+            $platformFee = $subtotal * self::PLATFORM_FEE_PERCENT;
+            $totalCost = $subtotal + $platformFee;
 
-                    // Deduct balance and update asset shares
-                    DB::table('users')->where('id', $userId)->decrement('balance', $totalAmount);
-                    $lockedAsset->decrement('available_shares', $shares);
+            if ($user->balance < $totalCost) {
+                return [
+                    'error' => 'Insufficient funds in account balance.',
+                    'code' => 'INSUFFICIENT_FUNDS',
+                ];
+            }
 
-                    if ($lockedAsset->available_shares === 0) {
-                        $lockedAsset->update(['status' => 'funded']);
-                    }
+            DB::table('users')
+                ->where('id', $userId)
+                ->decrement('balance', $totalCost);
 
-                    // Update holdings
-                    $holding = Holding::firstOrNew([
-                        'user_id' => $userId,
-                        'asset_id' => $lockedAsset->id,
-                    ]);
+            $lockedAsset->decrement('available_shares', $shares);
 
-                    $holding->shares_owned += $shares;
-                    $holding->total_invested += $totalAmount;
-                    $holding->save();
+            if ($lockedAsset->available_shares == 0) {
+                $lockedAsset->update(['status' => 'funded']);
+            }
 
-                    // Log transaction
-                    Transaction::create([
-                        'user_id' => $userId,
-                        'asset_id' => $lockedAsset->id,
-                        'type' => 'buy_equity',
-                        'amount' => $totalAmount,
-                        'shares' => $shares,
-                        'status' => 'completed',
-                    ]);
+            $holding = Holding::firstOrNew([
+                'user_id' => $userId,
+                'asset_id' => $lockedAsset->id,
+            ]);
 
-                    return response()->json([
-                        'message' => 'Shares purchased successfully.',
-                    ]);
-                }
+            $holding->shares_owned = ($holding->shares_owned ?? 0) + $shares;
+            $holding->total_invested = ($holding->total_invested ?? 0) + $subtotal;
+            $holding->save();
 
-                if ($side === 'sell') {
-                    $holding = Holding::where('user_id', $userId)
-                        ->where('asset_id', $lockedAsset->id)
-                        ->lockForUpdate()
-                        ->first();
+            Transaction::create([
+                'user_id' => $userId,
+                'asset_id' => $lockedAsset->id,
+                'type' => 'buy_equity',
+                'amount' => $totalCost,
+                'shares' => $shares,
+                'status' => 'completed',
+            ]);
 
-                    if (!$holding || $holding->shares_owned < $shares) {
-                        return response()->json(['message' => 'You do not own enough shares to list for sale.'], 422);
-                    }
+            PlatformFee::create([
+                'user_id' => $userId,
+                'asset_id' => $lockedAsset->id,
+                'source' => 'primary_market',
+                'amount' => $platformFee,
+                'fee_percentage' => self::PLATFORM_FEE_PERCENT * 100,
+            ]);
 
-                    // 1. Lock user's available shares
-                    $holding->decrement('shares_owned', $shares);
+            return [
+                'success' => true,
+                'trade' => [
+                    'asset_id' => $lockedAsset->id,
+                    'shares' => $shares,
+                    'subtotal' => round($subtotal, 2),
+                    'platform_fee' => round($platformFee, 2),
+                    'total_cost' => round($totalCost, 2),
+                ],
+            ];
+        });
 
-                    // 2. Create secondary market order
-                    SellOrder::create([
-                        'user_id' => $userId,
-                        'asset_id' => $lockedAsset->id,
-                        'shares' => $shares,
-                        'price_per_share' => $lockedAsset->share_price,
-                        'status' => 'active',
-                    ]);
-
-                    // 3. Log transaction
-                    Transaction::create([
-                        'user_id' => $userId,
-                        'asset_id' => $lockedAsset->id,
-                        'type' => 'sell_equity',
-                        'amount' => $totalAmount,
-                        'shares' => $shares,
-                        'status' => 'listed',
-                    ]);
-
-                    return response()->json([
-                        'message' => 'Shares successfully listed on the secondary market.',
-                    ]);
-                }
-            });
-        } catch (\Exception $e) {
+        if (isset($result['error'])) {
             return response()->json([
-                'message' => $e->getMessage() ?: 'Trade execution failed.',
-            ], 500);
+                'message' => $result['error'],
+                'code' => $result['code'],
+            ], 422);
         }
+
+        // Invalidate market cache after successful purchase.
+        Cache::forget('market:new_projects:ids');
+
+        return response()->json([
+            'message' => 'Shares purchased successfully.',
+            'trade' => $result['trade'],
+        ], 201);
     }
 }

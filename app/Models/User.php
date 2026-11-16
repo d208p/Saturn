@@ -16,7 +16,7 @@ use Laravel\Sanctum\HasApiTokens;
 
 #[Fillable([
     'name', 'email', 'password', 'balance', 'is_admin', 
-    'phone', 'dob', 'country', 'address',
+    'phone', 'dob', 'country', 'address', 'role',
     'kyc_status', 'identity_verified', 'address_verified', 
     'selfie_verified', 'accredited_investor', 'stripe_account_id',
     'two_factor_secret', 'two_factor_recovery_codes', 'two_factor_confirmed_at',
@@ -62,6 +62,16 @@ class User extends Authenticatable implements MustVerifyEmail
     public function isAdmin(): bool
     {
         return $this->is_admin === true;
+    }
+
+    public function isManager(): bool
+    {
+        return $this->isAdmin() && $this->role === 'manager';
+    }
+
+    public function isAccountant(): bool
+    {
+        return $this->isAdmin() && $this->role === 'accountant';
     }
 
     public function listings(): HasMany

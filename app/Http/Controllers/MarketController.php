@@ -7,6 +7,7 @@ use App\Models\SellOrder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Cache;
 
 class MarketController extends Controller
 {
@@ -14,8 +15,15 @@ class MarketController extends Controller
     {
         $userId = Auth::id();
 
-        // 1. Primary Market: Proiecte noi în finanțare
-        $newProjects = Asset::where('status', 'active')
+        $projectIds = Cache::remember('market:new_projects:ids', 300, function () {
+            return Asset::where('status', 'active')
+                ->latest()
+                ->pluck('id')
+                ->toArray();
+        });
+
+        $newProjects = Asset::whereIn('id', $projectIds)
+            ->where('status', 'active')
             ->latest()
             ->get();
 

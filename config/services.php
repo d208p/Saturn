@@ -22,6 +22,12 @@ return [
         'key' => env('RESEND_API_KEY'),
     ],
 
+    'ai' => [
+        'url'   => env('AI_API_URL', 'https://api.groq.com/openai/v1/chat/completions'),
+        'key'   => env('AI_API_KEY'),
+        'model' => env('AI_MODEL', 'llama-3.3-70b-versatile'),
+    ],
+
     'ses' => [
         'key' => env('AWS_ACCESS_KEY_ID'),
         'secret' => env('AWS_SECRET_ACCESS_KEY'),

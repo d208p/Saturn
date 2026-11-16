@@ -9,6 +9,7 @@ use App\Models\Transaction;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Cache;
 
 class TradeController extends Controller
 {
@@ -44,11 +45,6 @@ class TradeController extends Controller
             $user = DB::table('users')->where('id', $userId)->lockForUpdate()->first();
             $lockedAsset = Asset::where('id', $asset->id)->lockForUpdate()->first();
 
-            // NOTE: MarketController's "New Projects" query filters on
-            // status = 'funding', but this used to only accept 'active'.
-            // Accepting both here so investing doesn't silently fail —
-            // worth confirming which status your assets actually carry
-            // while they're open for investment.
             if (!in_array($lockedAsset->status, ['funding', 'active'], true)) {
                 return ['error' => 'This offering is not open for investment.'];
             }
@@ -65,8 +61,6 @@ class TradeController extends Controller
                 return ['error' => 'Insufficient funds in account balance.'];
             }
 
-            // Buyer pays subtotal + fee; the asset's available shares only
-            // move by the actual share count (the fee isn't "shares").
             DB::table('users')->where('id', $userId)->decrement('balance', $totalCost);
             $lockedAsset->decrement('available_shares', $shares);
 
@@ -78,6 +72,7 @@ class TradeController extends Controller
                 'user_id' => $userId,
                 'asset_id' => $lockedAsset->id,
             ]);
+
             $holding->shares_owned = ($holding->shares_owned ?? 0) + $shares;
             $holding->total_invested = ($holding->total_invested ?? 0) + $subtotal;
             $holding->save();
@@ -91,8 +86,6 @@ class TradeController extends Controller
                 'status' => 'completed',
             ]);
 
-            // Same ledger pattern as SecondaryMarketController, so both
-            // revenue streams show up together wherever fees are reported.
             PlatformFee::create([
                 'user_id' => $userId,
                 'asset_id' => $lockedAsset->id,
@@ -108,8 +101,12 @@ class TradeController extends Controller
             if ($request->wantsJson()) {
                 return response()->json(['message' => $result['error']], 422);
             }
+
             return back()->withErrors(['trade' => $result['error']]);
         }
+
+        // Invalidate market cache after a successful purchase.
+        Cache::forget('market:new_projects:ids');
 
         if ($request->wantsJson()) {
             return response()->json(['message' => 'Shares purchased successfully.']);

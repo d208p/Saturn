@@ -460,6 +460,8 @@ html.sb-collapsed .user-chip {
             'subs' => ['transactions' => 'Transactions', 'orders' => 'Orders']],
         ['key' => 'account',   'label' => 'Account',   'short' => 'Profile',   'icon' => 'account',   'href' => '/account',   'match' => ['account', 'account/*', 'withdraw', 'withdraw/*'],
             'subs' => ['profile' => 'Profile', 'verification' => 'Verification', 'bank' => 'Bank', 'security' => 'Security', 'documents' => 'Documents']],
+        ['key' => 'assistant', 'label' => 'Saturn Intelligence', 'short' => 'AI', 'icon' => 'assistant', 'href' => '/assistant', 'match' => ['assistant', 'assistant/*'],
+            'subs' => []],
     ];
     $nav = collect($nav)->map(function ($s) { $s['active'] = request()->is(...$s['match']); return $s; })->all();
 @endphp
@@ -488,6 +490,10 @@ html.sb-collapsed .user-chip {
         <symbol id="icon-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
         <symbol id="icon-logout" viewBox="0 0 24 24"><path d="M10 5H6a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h4"/><path d="M15 8l4 4-4 4M19 12H9"/></symbol>
         <symbol id="icon-sidebar" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M9.5 5v14"/></symbol>
+        <symbol id="icon-assistant" viewBox="0 0 24 24">
+            <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/>
+            <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/>
+        </symbol>
     </svg>
 
     <div class="app-shell">

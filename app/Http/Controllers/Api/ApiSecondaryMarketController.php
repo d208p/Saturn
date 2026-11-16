@@ -5,121 +5,128 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Asset;
 use App\Models\Holding;
+use App\Models\PlatformFee;
 use App\Models\SellOrder;
 use App\Models\Transaction;
 use App\Models\User;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 
 class ApiSecondaryMarketController extends Controller
 {
-    const PLATFORM_FEE_PERCENT = 0.033; // 3.3% fee
+    const PLATFORM_FEE_PERCENT = 3.30;
 
-    // Get asset listings and ladder info
     public function showAssetListings(Asset $asset)
     {
-        $userId = Auth::id();
+        $userId = auth()->id();
 
-        $listings = SellOrder::with('user:id,name')
+        $listings = SellOrder::with('user')
             ->where('asset_id', $asset->id)
             ->where('status', 'active')
             ->where('user_id', '!=', $userId)
             ->orderBy('price_per_share', 'asc')
-            ->get()
-            ->map(function ($listing) {
-                return [
-                    'id' => $listing->id,
-                    'seller_name' => $listing->user->name ?? 'User #' . $listing->user_id,
-                    'price_per_share' => (float) $listing->price_per_share,
-                    'shares' => (int) $listing->shares,
-                    'subtotal' => (float) ($listing->shares * $listing->price_per_share),
-                ];
-            });
-
-        $totalAvailableShares = $listings->sum('shares');
-        $minPrice = $listings->min('price_per_share') ?? 0;
+            ->get();
 
         return response()->json([
-            'asset' => [
-                'id' => $asset->id,
-                'title' => $asset->title,
-                'location' => $asset->location ?? 'Global',
-            ],
-            'total_available_shares' => $totalAvailableShares,
-            'min_price' => (float) $minPrice,
+            'asset' => $asset,
             'listings' => $listings,
+            'total_available_shares' => $listings->sum('shares'),
+            'min_price' => $listings->min('price_per_share') ?? 0,
         ]);
     }
 
-    // Execute multi-order market buy matching from cheapest to most expensive
     public function buyFromMarket(Request $request, Asset $asset)
     {
-        $buyer = Auth::user();
-
-        $request->validate([
+        $validated = $request->validate([
             'shares' => 'required|integer|min:1',
         ]);
 
-        $requestedShares = (int) $request->input('shares');
+        $buyerId = $request->user()->id;
+        $requestedShares = (int) $validated['shares'];
 
-        $availableOrders = SellOrder::where('asset_id', $asset->id)
-            ->where('status', 'active')
-            ->where('user_id', '!=', $buyer->id)
-            ->orderBy('price_per_share', 'asc')
-            ->get();
+        $result = DB::transaction(function () use ($buyerId, $asset, $requestedShares) {
 
-        $totalSharesAvailable = $availableOrders->sum('shares');
+            // Lock buyer's account.
+            $buyer = User::where('id', $buyerId)
+                ->lockForUpdate()
+                ->firstOrFail();
 
-        if ($requestedShares > $totalSharesAvailable) {
-            return response()->json([
-                'message' => "Only {$totalSharesAvailable} shares are available on the market."
-            ], 422);
-        }
+            // Lock available orders to prevent simultaneous purchases.
+            $availableOrders = SellOrder::where('asset_id', $asset->id)
+                ->where('status', 'active')
+                ->where('user_id', '!=', $buyerId)
+                ->orderBy('price_per_share', 'asc')
+                ->lockForUpdate()
+                ->get();
 
-        $remainingSharesToProcess = $requestedShares;
-        $totalSubtotal = 0;
-        $ordersToFulfill = [];
+            $totalSharesAvailable = $availableOrders->sum('shares');
 
-        foreach ($availableOrders as $order) {
-            if ($remainingSharesToProcess <= 0) break;
+            if ($requestedShares > $totalSharesAvailable) {
+                return [
+                    'error' => "Only {$totalSharesAvailable} shares are currently available.",
+                    'code' => 'INSUFFICIENT_SHARES',
+                ];
+            }
 
-            $takeShares = min($remainingSharesToProcess, $order->shares);
-            $costForThisChunk = $takeShares * $order->price_per_share;
+            $remainingShares = $requestedShares;
+            $totalSubtotal = 0;
+            $ordersToFulfill = [];
 
-            $totalSubtotal += $costForThisChunk;
-            $ordersToFulfill[] = [
-                'order' => $order,
-                'shares_to_take' => $takeShares,
-                'cost' => $costForThisChunk,
-            ];
+            foreach ($availableOrders as $order) {
+                if ($remainingShares <= 0) {
+                    break;
+                }
 
-            $remainingSharesToProcess -= $takeShares;
-        }
+                $sharesToTake = min($remainingShares, $order->shares);
+                $cost = $sharesToTake * $order->price_per_share;
 
-        $platformFee = $totalSubtotal * self::PLATFORM_FEE_PERCENT;
-        $totalCostWithFee = $totalSubtotal + $platformFee;
+                $totalSubtotal += $cost;
 
-        if ($buyer->balance < $totalCostWithFee) {
-            return response()->json([
-                'message' => "Insufficient balance. Required total (including 3.3% fee): €" . number_format($totalCostWithFee, 2)
-            ], 422);
-        }
+                $ordersToFulfill[] = [
+                    'order' => $order,
+                    'shares' => $sharesToTake,
+                    'cost' => $cost,
+                ];
 
-        DB::transaction(function () use ($buyer, $asset, $ordersToFulfill, $totalCostWithFee) {
-            $buyer->decrement('balance', $totalCostWithFee);
+                $remainingShares -= $sharesToTake;
+            }
+
+            $platformFee = $totalSubtotal * (self::PLATFORM_FEE_PERCENT / 100);
+            $totalCost = $totalSubtotal + $platformFee;
+
+            if ($buyer->balance < $totalCost) {
+                return [
+                    'error' => 'Insufficient funds.',
+                    'code' => 'INSUFFICIENT_FUNDS',
+                ];
+            }
+
+            // Deduct buyer's balance.
+            $buyer->decrement('balance', $totalCost);
+
+            $totalSharesBought = 0;
+            $sellerTransactions = [];
 
             foreach ($ordersToFulfill as $item) {
-                /** @var SellOrder $order */
                 $order = $item['order'];
-                $sharesTaken = $item['shares_to_take'];
-                $payoutToSeller = $item['cost'];
+                $sharesTaken = $item['shares'];
+                $payout = $item['cost'];
 
-                $seller = User::findOrFail($order->user_id);
-                $seller->increment('balance', $payoutToSeller);
+                $totalSharesBought += $sharesTaken;
 
+                // Credit seller.
+                $seller = User::where('id', $order->user_id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                $seller->increment('balance', $payout);
+
+                // Update order.
                 if ($sharesTaken == $order->shares) {
-                    $order->update(['shares' => 0, 'status' => 'filled']);
+                    $order->update([
+                        'shares' => 0,
+                        'status' => 'filled',
+                    ]);
                 } else {
                     $order->decrement('shares', $sharesTaken);
                 }
@@ -128,31 +135,71 @@ class ApiSecondaryMarketController extends Controller
                     'user_id' => $seller->id,
                     'asset_id' => $asset->id,
                     'type' => 'sell_secondary',
-                    'amount' => $payoutToSeller,
+                    'amount' => $payout,
                     'shares' => $sharesTaken,
                     'status' => 'completed',
                 ]);
+
+                $sellerTransactions[] = [
+                    'seller_id' => $seller->id,
+                    'shares' => $sharesTaken,
+                    'payout' => round($payout, 2),
+                ];
             }
 
+            // Update buyer's holdings.
             $buyerHolding = Holding::firstOrCreate(
-                ['user_id' => $buyer->id, 'asset_id' => $asset->id],
+                [
+                    'user_id' => $buyerId,
+                    'asset_id' => $asset->id,
+                ],
                 ['shares_owned' => 0]
             );
-            $buyerHolding->increment('shares_owned', array_sum(array_column($ordersToFulfill, 'shares_to_take')));
 
+            $buyerHolding->increment('shares_owned', $totalSharesBought);
+
+            // Record buyer transaction.
             Transaction::create([
-                'user_id' => $buyer->id,
+                'user_id' => $buyerId,
                 'asset_id' => $asset->id,
                 'type' => 'buy_secondary',
-                'amount' => $totalCostWithFee,
-                'shares' => array_sum(array_column($ordersToFulfill, 'shares_to_take')),
+                'amount' => $totalCost,
+                'shares' => $totalSharesBought,
                 'status' => 'completed',
             ]);
-        });
+
+            // Record platform fee.
+            PlatformFee::create([
+                'user_id' => $buyerId,
+                'asset_id' => $asset->id,
+                'source' => 'secondary_market',
+                'amount' => $platformFee,
+                'fee_percentage' => self::PLATFORM_FEE_PERCENT,
+            ]);
+
+            return [
+                'success' => true,
+                'trade' => [
+                    'asset_id' => $asset->id,
+                    'shares' => $totalSharesBought,
+                    'subtotal' => round($totalSubtotal, 2),
+                    'platform_fee' => round($platformFee, 2),
+                    'total_cost' => round($totalCost, 2),
+                    'seller_transactions' => $sellerTransactions,
+                ],
+            ];
+        }, 3);
+
+        if (isset($result['error'])) {
+            return response()->json([
+                'message' => $result['error'],
+                'code' => $result['code'],
+            ], 422);
+        }
 
         return response()->json([
-            'message' => 'Purchase completed successfully!',
-            'total_cost' => $totalCostWithFee,
-        ]);
+            'message' => 'Purchase completed successfully.',
+            'trade' => $result['trade'],
+        ], 201);
     }
 }
