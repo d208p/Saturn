@@ -67,6 +67,15 @@
     .dist .amt { text-align: right; font-weight: 700; }
     .empty { padding: 28px 0; color: var(--slate); font-size: .88rem; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); text-align: center; }
 
+    .doc { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: center; padding: 14px 0; border-top: 1px solid var(--line); font-size: .88rem; }
+    .doc-list > :last-child { border-bottom: 1px solid var(--line); }
+    .doc-title { font-weight: 700; }
+    .doc-meta { font-size: .78rem; color: var(--slate); margin-top: 3px; }
+    .doc-link { color: var(--gold); font-weight: 600; font-size: .84rem; white-space: nowrap; }
+    .doc-link:hover { text-decoration: underline; }
+    .doc-lock { font-size: .78rem; color: var(--slate); white-space: nowrap; }
+    .doc-note { font-size: .8rem; color: var(--slate); margin-bottom: 14px; line-height: 1.6; }
+
     .a-side { position: sticky; top: 96px; }
     .pos-total { font-size: 2rem; font-weight: 300; letter-spacing: -.02em; margin: 6px 0 4px; }
     .pos-gain { font-size: .86rem; font-weight: 600; }
@@ -196,6 +205,9 @@
                     <div class="r"><span>Share price</span><span class="num">{{ $fmt($asset->share_price) }}</span></div>
                     <div class="r"><span>Total shares</span><span class="num">{{ number_format($asset->total_shares) }}</span></div>
                     <div class="r"><span>Available shares</span><span class="num">{{ number_format($asset->available_shares) }}</span></div>
+                    @if($asset->operator)
+                        <div class="r"><span>Managed by</span><span>{{ $asset->operator->name }}</span></div>
+                    @endif
                 </div>
             </section>
 
@@ -269,6 +281,41 @@
                     </div>
                 @else
                     <div class="empty">No distributions have been paid for this asset yet.</div>
+                @endif
+            </section>
+
+            <section>
+                <h2>Business transparency</h2>
+                <p class="doc-note">
+                    Reports and documents submitted by the asset operator. Every document is reviewed and verified by the platform before it appears here.
+                    @unless($canDownloadDocuments)
+                        Shareholders of this asset can download the files.
+                    @endunless
+                </p>
+
+                @if($documents->isNotEmpty())
+                    <div class="doc-list">
+                        @foreach($documents as $doc)
+                            <div class="doc">
+                                <div>
+                                    <div class="doc-title">{{ $doc->title }}</div>
+                                    <div class="doc-meta">
+                                        {{ $doc->typeLabel() }}
+                                        @if($doc->period) · {{ $doc->period }} @endif
+                                        @if($doc->reported_amount !== null) · Reported profit <span class="num">{{ $fmt($doc->reported_amount) }}</span> @endif
+                                        · Verified {{ $doc->reviewed_at?->format('M d, Y') }}
+                                    </div>
+                                </div>
+                                @if($canDownloadDocuments)
+                                    <a href="{{ route('documents.download', $doc->id) }}" class="doc-link">Download</a>
+                                @else
+                                    <span class="doc-lock">Shareholders only</span>
+                                @endif
+                            </div>
+                        @endforeach
+                    </div>
+                @else
+                    <div class="empty">No verified documents have been published for this asset yet.</div>
                 @endif
             </section>
         </div>

@@ -33,27 +33,60 @@ class AssetController extends Controller
 
         $unrealizedGain = $currentValue - $totalInvested;
 
-        $distributions = Cache::remember(
-            "asset:{$asset->id}:distributions",
-            300,
-            function () use ($asset) {
-                return Transaction::where('asset_id', $asset->id)
-                    ->where('type', 'distribution')
-                    ->where('status', 'completed')
-                    ->latest()
-                    ->take(10)
-                    ->get();
-            }
-        );
+        // Cache plain arrays, not Eloquent models: models can come back from the
+        // cache as incomplete objects/strings (Laravel 13 cache unserialize rules).
+        // Same key as before so Cache::forget("asset:{id}:distributions") still works.
+        $cacheKey = "asset:{$asset->id}:distributions";
+
+        $loadRows = fn () => Transaction::where('asset_id', $asset->id)
+            ->where('type', 'distribution')
+            ->where('status', 'completed')
+            ->latest()
+            ->take(10)
+            ->get()
+            ->map(fn ($t) => [
+                'created_at' => $t->created_at->toIso8601String(),
+                'amount'     => (string) $t->amount,
+            ])
+            ->all();
+
+        $rows = Cache::remember($cacheKey, 300, $loadRows);
+
+        // An entry cached in the old format is not a list of arrays: rebuild it once
+        if ($rows && !is_array(reset($rows))) {
+            Cache::forget($cacheKey);
+            $rows = Cache::remember($cacheKey, 300, $loadRows);
+        }
+
+        $distributions = collect($rows)->map(fn ($r) => (object) [
+            'created_at' => \Illuminate\Support\Carbon::parse($r['created_at']),
+            'amount'     => $r['amount'],
+        ]);
+
+        // Business transparency: only documents a manager has verified
+        $documents = $asset->documents()
+            ->verified()
+            ->latest('reviewed_at')
+            ->get();
+
+        // Same rule as Admin\DocumentController@download: shareholders, staff,
+        // or the asset's own operator may download.
+        $canDownloadDocuments = $unitsOwned > 0
+            || $user->isManager()
+            || $user->isAccountant()
+            || ($user->isOperator() && $asset->operator_id === $user->id);
 
         return view('dashboard.asset', compact(
             'asset',
             'unitsOwned',
+            'totalInvested',   // was computed but never passed to the view
             'currentValue',
             'avgPurchasePrice',
             'unrealizedGain',
             'distributions',
-            'isWatched' // <-- Pass to view
+            'isWatched',
+            'documents',
+            'canDownloadDocuments'
         ));
     }
 
