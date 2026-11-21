@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\Asset;
+use App\Models\AssetDocument;
 use App\Models\BuyoutProposal;
 use App\Models\Holding;
 use App\Models\PlatformFee;
@@ -13,6 +14,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Validation\Rule;
 use App\Services\EmailService;
 
 class DashboardController extends Controller
@@ -43,7 +45,12 @@ class DashboardController extends Controller
             ? User::orderByDesc('is_admin')->orderBy('name')->get()
             : collect();
 
-        return view('admin.admin', compact('stats', 'assets', 'recentFees', 'buyoutProposals', 'users'));
+        // Operator-submitted documents waiting for manager verification
+        $pendingDocuments = auth()->user()->isManager()
+            ? AssetDocument::with(['asset', 'uploader'])->pending()->oldest()->get()
+            : collect();
+
+        return view('admin.admin', compact('stats', 'assets', 'recentFees', 'buyoutProposals', 'users', 'pendingDocuments'));
     }
 
     /**
@@ -334,69 +341,100 @@ public function editAsset(Asset $asset)
 
     $circulatingShares = $asset->total_shares - $asset->available_shares;
 
-    return view('admin.edit', compact('asset', 'totalShareholders', 'circulatingShares'));
+    $operators = User::where('role', 'operator')->where('is_admin', true)->orderBy('name')->get();
+
+    return view('admin.edit', compact('asset', 'totalShareholders', 'circulatingShares', 'operators'));
 }
 
 /**
  * Update the specified asset in the database.
  */
+
 public function updateAsset(Request $request, Asset $asset)
 {
     $validated = $request->validate([
-        'title'               => 'required|string|max:255',
-        'category'            => 'required|string|max:255',
-        'country'             => 'required|string|max:255',
-        'description'         => 'nullable|string',
-        'total_valuation'     => 'required|numeric|min:0',
-        'share_price'         => 'required|numeric|min:0',
-        'development_exposure'=> 'nullable|numeric|min:0|max:100',
-        'market_liquidity'    => 'required|string|max:255',
-        'status'              => 'required|in:draft,active,funded,closed',
-        'images'              => 'nullable|array',
-        'images.*'            => 'image|mimes:jpeg,png,jpg,webp|max:10240',
+        'title'                => 'required|string|max:255',
+        'category'             => 'required|string|max:255',
+        'country'              => 'required|string|max:255',
+        'description'          => 'nullable|string',
+        'total_valuation'      => 'required|numeric|min:0',
+        'share_price'           => 'required|numeric|min:0',
+        'development_exposure' => 'nullable|numeric|min:0|max:100',
+        'market_liquidity'     => 'required|string|max:255',
+        'status'               => 'required|in:draft,active,funded,closed',
+
+        'operator_id' => [
+            'nullable',
+            Rule::exists('users', 'id')
+                ->where('role', 'operator')
+                ->where('is_admin', true),
+        ],
+
+        'images'   => 'nullable|array',
+        'images.*' => 'image|mimes:jpeg,png,jpg,webp|max:10240',
     ]);
 
-    // If new images are uploaded, append or replace them
+    // Handle operator assignment separately from mass assignment.
+    $operatorId = $validated['operator_id'] ?? null;
+    unset($validated['operator_id']);
+
+    // Handle image uploads.
     if ($request->hasFile('images')) {
         $newPaths = [];
+
         foreach ($request->file('images') as $image) {
             $newPaths[] = $image->store('assets', 'public');
         }
 
-        // Merge with existing images if selected, or replace
         $existing = $asset->images ?? [];
         $validated['images'] = array_merge($existing, $newPaths);
-    } else {
-        unset($validated['images']);
     }
 
+    // Update regular asset attributes.
     $asset->update($validated);
+
+    // Explicitly assign the operator.
+    $asset->operator_id = $operatorId;
+    $asset->save();
 
     Cache::forget('market:new_projects:ids');
 
     return back()->with('success', 'Asset details updated successfully.');
 }
 
+
 public function updateUserRole(Request $request, User $user)
 {
     $validated = $request->validate([
         'is_admin' => 'required|boolean',
-        'role'     => 'nullable|string|in:manager,accountant',
+        'role'     => 'nullable|string|in:manager,accountant,operator',
     ]);
 
-    // Rule: A user can only have a role if is_admin is true
-    if ($validated['is_admin'] == false) {
-        $validated['role'] = null; // Clear role if not an admin
-    }
+    $isAdmin = (bool) $validated['is_admin'];
+    $role    = $validated['role'] ?? null;
+    $role    = $role === '' ? null : $role;
 
-    if ($validated['is_admin'] == true && empty($validated['role'])) {
-        return back()->with('error', 'An admin user must be assigned a valid role (manager or accountant).');
+    if ($isAdmin) {
+        // Admins run the back office: manager or accountant only
+        if (!in_array($role, ['manager', 'accountant', 'operator'], true)) {
+            return back()->with('error', 'An admin user must be assigned a valid role (manager or accountant).');
+        }
+    } else {
+        // Non-admins can be a plain user or an operator. Manager/accountant need admin access.
+        if (!in_array($role, [null, 'operator'], true)) {
+            return back()->with('error', 'Manager and accountant roles require admin status.');
+        }
     }
 
     $user->update([
-        'is_admin' => $validated['is_admin'],
-        'role'     => $validated['role'],
+        'is_admin' => $isAdmin,
+        'role'     => $role,
     ]);
+
+    // If this user is no longer an operator, release the assets they were managing
+    if ($role !== 'operator') {
+        Asset::where('operator_id', $user->id)->update(['operator_id' => null]);
+    }
 
     return back()->with('success', "User permissions and role updated successfully for {$user->name}.");
 }

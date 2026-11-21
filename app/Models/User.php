@@ -74,6 +74,11 @@ class User extends Authenticatable implements MustVerifyEmail
         return $this->isAdmin() && $this->role === 'accountant';
     }
 
+    public function isOperator(): bool
+    {
+        return $this->isAdmin() && $this->role === 'operator';
+    }
+
     public function listings(): HasMany
     {
         return $this->hasMany(Listing::class);
@@ -90,5 +95,10 @@ class User extends Authenticatable implements MustVerifyEmail
     public function bankAccounts(): HasMany
     {
         return $this->hasMany(BankAccount::class);
+    }
+
+    public function operatedAssets(): HasMany
+    {
+        return $this->hasMany(Asset::class, 'operator_id');
     }
 }

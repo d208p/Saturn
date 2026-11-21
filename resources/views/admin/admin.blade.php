@@ -123,6 +123,69 @@
     {{-- ============================================================== --}}
     @if(auth()->user()->isManager())
 
+        <!-- PENDING OPERATOR DOCUMENTS (manager verification queue) -->
+        <div class="card" style="margin-bottom: 24px; {{ $pendingDocuments->count() ? 'border-left: 4px solid #ffd700;' : '' }}">
+            <div class="section-title">
+                Documents Awaiting Verification
+                @if($pendingDocuments->count())
+                    <span class="badge neutral" style="margin-left: 8px;">{{ $pendingDocuments->count() }}</span>
+                @endif
+            </div>
+            <p class="muted" style="font-size: 0.85rem; margin-bottom: 16px;">
+                Operator-submitted profit reports and transparency documents. Only verified documents become visible to shareholders.
+            </p>
+            <table style="width: 100%; text-align: left; border-collapse: collapse;">
+                <thead>
+                    <tr style="border-bottom: 1px solid var(--card-border);">
+                        <th style="padding: 10px 0;">Asset</th>
+                        <th>Document</th>
+                        <th>Period</th>
+                        <th>Reported Amount</th>
+                        <th>Uploaded By</th>
+                        <th>Review</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @forelse($pendingDocuments as $doc)
+                        <tr style="border-bottom: 1px solid var(--card-border);">
+                            <td style="padding: 10px 0;"><strong>{{ $doc->asset->title }}</strong></td>
+                            <td>
+                                {{ $doc->title }}
+                                <div class="muted" style="font-size: 0.8rem;">
+                                    {{ $doc->typeLabel() }} &middot;
+                                    <a href="{{ route('documents.download', $doc->id) }}" style="color: var(--gold); font-weight: 600;">Download</a>
+                                </div>
+                            </td>
+                            <td>{{ $doc->period ?? '—' }}</td>
+                            <td>{{ $doc->reported_amount !== null ? '€' . number_format($doc->reported_amount, 2) : '—' }}</td>
+                            <td class="muted">
+                                {{ $doc->uploader->name ?? 'User #' . $doc->uploaded_by }}
+                                <div style="font-size: 0.8rem;">{{ $doc->created_at->format('M d, Y H:i') }}</div>
+                            </td>
+                            <td>
+                                <form action="{{ route('admin.documents.review', $doc->id) }}" method="POST" style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+                                    @csrf
+                                    <input type="text" name="rejection_reason" placeholder="Reason (required to reject)" maxlength="1000"
+                                           style="padding: 6px; background: rgba(0,0,0,0.2); border: 1px solid var(--card-border); color: #fff; border-radius: 6px; min-width: 190px;">
+                                    <button type="submit" name="decision" value="verified" class="btn btn-gold btn-sm" style="padding: 6px 12px; cursor: pointer;">
+                                        Verify
+                                    </button>
+                                    <button type="submit" name="decision" value="rejected" class="btn btn-danger-outline btn-sm"
+                                            style="padding: 6px 12px; cursor: pointer; color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); background: rgba(239, 68, 68, 0.1); border-radius: 6px;">
+                                        Reject
+                                    </button>
+                                </form>
+                            </td>
+                        </tr>
+                    @empty
+                        <tr>
+                            <td colspan="6" class="muted" style="text-align: center; padding: 15px 0;">No documents waiting for review.</td>
+                        </tr>
+                    @endforelse
+                </tbody>
+            </table>
+        </div>
+
         <!-- CREATE BUYOUT OFFER FORM -->
         <div class="card" style="margin-bottom: 24px;">
             <div class="section-title">List Corporate Buyout Offer</div>
@@ -332,7 +395,7 @@
         <div class="card">
             <div class="section-title">Admin Access & Role Management</div>
             <p class="muted" style="font-size: 0.85rem; margin-bottom: 16px;">
-                Grant admin status first before assigning an operational role. Removing admin status automatically clears the user's role.
+                Admins must be a Manager or Accountant. Operators are regular (non-admin) users who manage the assets assigned to them (assign operators on each asset's Edit page). Removing the operator role releases their assets.
             </p>
             <table style="width: 100%; text-align: left; border-collapse: collapse;">
                 <thead>
@@ -363,16 +426,17 @@
                                     @csrf
                                     @method('PUT')
                                     <td>
-                                        <select name="is_admin" onchange="const roleSel = this.closest('tr').querySelector('select[name=role]'); roleSel.disabled = (this.value === '0'); if (this.value === '0') roleSel.value = '';" style="padding: 6px; background: rgba(0,0,0,0.2); border: 1px solid var(--card-border); color: #fff; border-radius: 6px;">
+                                        <select name="is_admin" onchange="const roleSel = this.closest('tr').querySelector('select[name=role]'); if (this.value === '0' && roleSel.value !== 'operator') roleSel.value = '';" style="padding: 6px; background: rgba(0,0,0,0.2); border: 1px solid var(--card-border); color: #fff; border-radius: 6px;">
                                             <option value="0" {{ !$managedUser->is_admin ? 'selected' : '' }}>Regular User</option>
                                             <option value="1" {{ $managedUser->is_admin ? 'selected' : '' }}>Admin</option>
                                         </select>
                                     </td>
                                     <td>
-                                        <select name="role" {{ !$managedUser->is_admin ? 'disabled' : '' }} style="padding: 6px; background: rgba(0,0,0,0.2); border: 1px solid var(--card-border); color: #fff; border-radius: 6px;">
+                                        <select name="role" style="padding: 6px; background: rgba(0,0,0,0.2); border: 1px solid var(--card-border); color: #fff; border-radius: 6px;">
                                             <option value="">-- Select Role --</option>
                                             <option value="accountant" {{ $managedUser->role === 'accountant' ? 'selected' : '' }}>Accountant</option>
                                             <option value="manager" {{ $managedUser->role === 'manager' ? 'selected' : '' }}>Manager</option>
+                                            <option value="operator" {{ $managedUser->role === 'operator' ? 'selected' : '' }}>Operator</option>
                                         </select>
                                     </td>
                                     <td>

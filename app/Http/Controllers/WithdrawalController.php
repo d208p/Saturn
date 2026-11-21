@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Stripe\Exception\ApiErrorException;
 use Stripe\StripeClient;
+use Illuminate\Support\Facades\Cache;
 use Throwable;
 
 class WithdrawalController extends Controller
@@ -214,7 +215,7 @@ class WithdrawalController extends Controller
 
                 DB::table('users')->where('id', $user->id)->decrement('balance', $amount);
 
-                Cache::forget("dashboard:user:{$userId}:data");
+                Cache::forget("dashboard:user:{$user->id}:data");
 
                 return Transaction::create([
                     'user_id' => $user->id,

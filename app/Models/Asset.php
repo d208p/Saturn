@@ -4,9 +4,13 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class Asset extends Model
 {
+    use HasFactory;
+    
     protected $fillable = [
         'title',
         'category',
@@ -49,5 +53,15 @@ class Asset extends Model
     public function buyoutProposals(): HasMany
     {
         return $this->hasMany(BuyoutProposal::class);
+    }
+
+    public function operator(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'operator_id');
+    }
+
+    public function documents(): HasMany
+    {
+        return $this->hasMany(AssetDocument::class);
     }
 }

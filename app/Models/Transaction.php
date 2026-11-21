@@ -15,6 +15,7 @@ class Transaction extends Model
         'status',
         'reference',
         'stripe_transfer_id',
+        'description',
         'stripe_payout_id',
     ];
 

@@ -63,6 +63,11 @@
         @if (session('success'))
             <div class="alert alert-success">✓ {{ session('success') }}</div>
         @endif
+        @if ($errors->any())
+            <div class="alert" style="background: rgba(248,113,113,0.1); border: 1px solid rgba(248,113,113,0.3); color: var(--red);">
+                @foreach ($errors->all() as $error)<div>{{ $error }}</div>@endforeach
+            </div>
+        @endif
 
         {{-- Top Performance Stats --}}
         <div class="stats-summary">
@@ -149,6 +154,21 @@
                         <label for="share_price">Share Price (€)</label>
                         <input type="number" step="0.01" name="share_price" id="share_price" value="{{ old('share_price', $asset->share_price) }}" required>
                     </div>
+                </div>
+
+                <div class="field">
+                    <label for="operator_id">Assigned Operator</label>
+                    <select name="operator_id" id="operator_id">
+                        <option value="">— No operator —</option>
+                        @foreach($operators as $op)
+                            <option value="{{ $op->id }}" {{ (string) old('operator_id', $asset->operator_id) === (string) $op->id ? 'selected' : '' }}>
+                                {{ $op->name }} ({{ $op->email }})
+                            </option>
+                        @endforeach
+                    </select>
+                    <p style="color: var(--slate); font-size: 0.8rem; margin-top: 6px;">
+                        The operator can upload profit reports and transparency documents for this asset. Managers verify every document before investors can see it.
+                    </p>
                 </div>
 
                 <div class="field">
