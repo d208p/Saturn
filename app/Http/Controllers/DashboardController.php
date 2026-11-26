@@ -211,12 +211,12 @@ class DashboardController extends Controller
         $thisMonthIncome = $dashboardData['thisMonthIncome'];
         $performanceHistory = $dashboardData['performanceHistory'];
 
-        // 4. Cache market counts globally
+        // 4. Cache market counts globally (store as array instead of Eloquent model)
         $marketCounts = Cache::remember(
             'dashboard:market_counts',
             60,
             function () {
-                return Asset::where('status', 'active')
+                $result = Asset::where('status', 'active')
                     ->selectRaw('
                         COUNT(*) as active_count,
                         COALESCE(
@@ -225,11 +225,18 @@ class DashboardController extends Controller
                         ) as secondary_count
                     ')
                     ->first();
+
+                // Convert to array or fallback to defaults so we cache plain data
+                return [
+                    'active_count' => $result->active_count ?? 0,
+                    'secondary_count' => $result->secondary_count ?? 0,
+                ];
             }
         );
 
-        $activeOpportunitiesCount = (int) $marketCounts->active_count;
-        $secondaryPositionsCount = (int) $marketCounts->secondary_count;
+        // Access as array keys instead of object properties
+        $activeOpportunitiesCount = (int) $marketCounts['active_count'];
+        $secondaryPositionsCount = (int) $marketCounts['secondary_count'];
 
         // 5. Portfolio yield
         $portfolioYield = $investedValue > 0

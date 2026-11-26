@@ -14,6 +14,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Auth;
+use App\Models\SellOrder;
 use Illuminate\Validation\Rule;
 use App\Services\EmailService;
 
@@ -79,27 +80,60 @@ class DashboardController extends Controller
     /**
      * Execute final payout for an approved buyout.
      */
-    public function approveBuyout(BuyoutProposal $proposal)
-    {
-        if (!in_array($proposal->status, ['approved_pending_payout', 'voting'])) {
-            return back()->with('error', 'This proposal cannot be executed.');
-        }
+    
+/**
+ * Execute final payout for an approved buyout.
+ * All secondary-market listings are cancelled at the buyout price.
+ */
+public function approveBuyout(BuyoutProposal $proposal)
+{
+    try {
+        $netPayoutPool = DB::transaction(function () use ($proposal) {
 
-        $asset = $proposal->asset;
-        $totalShares = $asset->total_shares;
-        
-        // Ensure 66% threshold condition is met
-        $yesPercent = ($proposal->totalYesVotes() / $totalShares) * 100;
-        if ($yesPercent < 66.0 && now()->lessThan($proposal->voting_ends_at)) {
-            return back()->with('error', 'Buyout threshold (66%) has not been reached yet.');
-        }
+            // Lock proposal to prevent duplicate execution.
+            $proposal = BuyoutProposal::whereKey($proposal->id)
+                ->lockForUpdate()
+                ->firstOrFail();
 
-        $grossAmount = (float) $proposal->offered_amount;
-        $platformFeeAmount = $grossAmount * 0.01; // 1% platform fee
-        $netPayoutPool = $grossAmount - $platformFeeAmount;
+            if (!in_array($proposal->status, [
+                'approved_pending_payout',
+                'voting',
+            ], true)) {
+                throw new \RuntimeException(
+                    'This proposal cannot be executed.'
+                );
+            }
 
-        DB::transaction(function () use ($proposal, $asset, $totalShares, $grossAmount, $platformFeeAmount, $netPayoutPool) {
-            // 1. Log 1% Platform Fee
+            // Lock the asset.
+            $asset = Asset::whereKey($proposal->asset_id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $totalShares = (int) $asset->total_shares;
+
+            if ($totalShares <= 0) {
+                throw new \RuntimeException(
+                    'Invalid asset share supply.'
+                );
+            }
+
+            // Verify the 66% approval threshold.
+            $yesVotes = $proposal->totalYesVotes();
+            $yesPercent = ($yesVotes / $totalShares) * 100;
+
+            if ($yesPercent < 66.0) {
+                throw new \RuntimeException(
+                    'Buyout threshold (66%) has not been reached.'
+                );
+            }
+
+            // Calculate buyout proceeds.
+            $grossAmount = (float) $proposal->offered_amount;
+
+            $platformFeeAmount = $grossAmount * 0.01;
+            $netPayoutPool = $grossAmount - $platformFeeAmount;
+
+            // Record the 1% platform fee.
             PlatformFee::create([
                 'user_id'        => auth()->id(),
                 'asset_id'       => $asset->id,
@@ -108,14 +142,29 @@ class DashboardController extends Controller
                 'amount'         => $platformFeeAmount,
             ]);
 
-            // 2. Distribute net proceeds proportionally to shareholders
-            $holdings = Holding::where('asset_id', $asset->id)->where('shares_owned', '>', 0)->get();
+            // Retrieve and lock all shareholders.
+            $holdings = Holding::where('asset_id', $asset->id)
+                ->where('shares_owned', '>', 0)
+                ->lockForUpdate()
+                ->get();
 
+            // Cancel secondary-market listings BEFORE deleting holdings.
+            // Listed shares remain owned by their original shareholders.
+            SellOrder::where('asset_id', $asset->id)
+                ->where('status', 'active')
+                ->delete();
+
+            // Distribute the buyout proceeds proportionally.
             foreach ($holdings as $holding) {
+
                 $userShareRatio = $holding->shares_owned / $totalShares;
+
                 $userPayout = $netPayoutPool * $userShareRatio;
 
-                $user = User::find($holding->user_id);
+                $user = User::whereKey($holding->user_id)
+                    ->lockForUpdate()
+                    ->first();
+
                 if ($user) {
                     $user->increment('balance', $userPayout);
 
@@ -129,24 +178,39 @@ class DashboardController extends Controller
                     ]);
                 }
 
-                // Clear holding record
+                // Remove the shareholder's ownership.
                 $holding->delete();
             }
 
-            // 3. Mark asset as closed & proposal as completed
+            // Close the acquired asset.
             $asset->update([
                 'status'           => 'closed',
                 'available_shares' => 0,
             ]);
 
-            $proposal->update(['status' => 'completed']);
+            // Prevent the proposal from being executed again.
+            $proposal->update([
+                'status' => 'completed',
+            ]);
+
+            return $netPayoutPool;
         });
 
-        Cache::forget("asset:{$asset->id}:distributions");
-        Cache::forget('market:new_projects:ids');
-
-        return back()->with('success', "Buyout executed. Net proceeds of €" . number_format($netPayoutPool, 2) . " distributed to shareholders (1% fee logged).");
+    } catch (\RuntimeException $e) {
+        return back()->with('error', $e->getMessage());
     }
+
+    Cache::forget("asset:{$proposal->asset_id}:distributions");
+    Cache::forget('market:new_projects:ids');
+
+    return back()->with(
+        'success',
+        'Buyout executed. Net proceeds of €' .
+        number_format($netPayoutPool, 2) .
+        ' distributed to shareholders. All active secondary-market listings have been cancelled.'
+    );
+}
+
 
     public function distributeProfit(Request $request, EmailService $emailService)
     {
